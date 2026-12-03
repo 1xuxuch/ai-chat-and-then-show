@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const { prepare, measure, selectionReducer, emptySelection, gapAngles, polar } = window.MoleculeGeometry;
+  const { prepare, prepareSdf, measure, selectionReducer, emptySelection, gapAngles, polar } = window.MoleculeGeometry;
   const svgNS = "http://www.w3.org/2000/svg";
   const bondNames = { 1: "单键", 2: "双键", 3: "三键" };
   const colors = { O: "#b52525", N: "#234ab7", F: "#287343", Cl: "#287343", S: "#8e6209", P: "#aa4a18" };
@@ -21,7 +21,17 @@
     const height = Math.max(185, Math.max(...ys) - Math.min(...ys) + 78);
     const viewBox = [(Math.min(...xs) + Math.max(...xs) - width) / 2, (Math.min(...ys) + Math.max(...ys) - height) / 2, width, height];
     const svg = svgElement("svg", { viewBox: viewBox.join(" "), role: "img", "aria-label": `${name}的路易斯结构`, class: "lewis-diagram" });
-    svg.addEventListener("click", (event) => { if (event.target === svg) pick("clear"); });
+    if (pick) {
+      svg.addEventListener("click", (event) => { if (event.target === svg) pick("clear"); });
+    } else {
+      svg.append(svgElement("style", {}, `
+        .lewis-line { stroke: #594d6d; stroke-width: 2; stroke-linecap: round; }
+        .lewis-hit, .lewis-atom-ring { display: none; }
+        .lewis-symbol, .lewis-charge { font-family: system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; }
+        .lewis-symbol { font-size: 19px; }
+        .lewis-charge { font-size: 13px; }
+      `));
+    }
     const bondMarks = bonds.map(({ first, second, order }, index) => {
       const [x, y] = atoms[first].point;
       const [u, v] = atoms[second].point;
@@ -35,10 +45,14 @@
         x1: x + a * dx - offset * dy, y1: y + a * dy + offset * dx,
         x2: u - b * dx - offset * dy, y2: v - b * dy + offset * dx, class: style,
       });
-      const count = Math.min(3, Math.max(1, order));
+      const count = order === 4 ? 2 : Math.min(3, Math.max(1, order));
       group.append(line(0, "lewis-hit"));
-      for (let i = 0; i < count; i += 1) group.append(line((i - (count - 1) / 2) * 5.5, "lewis-line"));
-      group.addEventListener("click", () => pick("bond", index));
+      for (let i = 0; i < count; i += 1) {
+        const mark = line((i - (count - 1) / 2) * 5.5, "lewis-line");
+        if (order === 4 && i === 1) mark.setAttribute("stroke-dasharray", "3 3");
+        group.append(mark);
+      }
+      if (pick) group.addEventListener("click", () => pick("bond", index));
       svg.append(group);
       return group;
     });
@@ -65,7 +79,7 @@
         const magnitude = Math.abs(atom.charge);
         group.append(svgElement("text", { x, y, class: "lewis-charge" }, `${magnitude === 1 ? "" : magnitude}${atom.charge > 0 ? "+" : "−"}`));
       }
-      group.addEventListener("click", () => pick("atom", index));
+      if (pick) group.addEventListener("click", () => pick("atom", index));
       svg.append(group);
       return group;
     });
@@ -158,6 +172,18 @@
       surface.textContent = text;
     }
 
+    function showAnalysis(prepared, name) {
+      graph = drawGraph(prepared, name, pick);
+      data = prepared;
+      surface.replaceChildren(graph.svg);
+      controls.hidden = false;
+      const projection = data.projected ? " · 二维投影" : "";
+      message.textContent = data.source ? `${data.source}${projection} · 根据三维坐标计算`
+        : "已绘制二维结构，空间测量需要三维坐标。";
+      fillOptions();
+      updateSelection();
+    }
+
     async function load(record, getConformer) {
       if (data) {
         graph.svg.setAttribute("aria-label", `${record.name}的路易斯结构`);
@@ -171,27 +197,29 @@
       pending = true;
       showMessage("正在生成路易斯结构…");
       try {
-        const [rdkit, conformer] = await Promise.all([
-          window.MoleculeSearchDrawing.getRDKit(), getConformer(record.cid).catch(() => null),
-        ]);
-        let resultData;
-        if (conformer) {
-          try { resultData = prepare(rdkit, conformer.sdf, conformer); } catch { /* Use the verified SMILES if available. */ }
+        let rdkit;
+        const toolkit = window.MoleculeSearchDrawing.getRDKit().then((engine) => { rdkit = engine; }, () => {});
+        const conformer = await getConformer(record.cid).catch(() => null);
+        if (conformer && !rdkit) {
+          try { showAnalysis(prepareSdf(conformer.sdf, conformer.source), record.name); } catch { /* Try the standard layout. */ }
         }
-        if (!resultData && !record.smiles) {
-          showMessage("暂时无法读取分子结构。");
-          return;
+        await toolkit;
+        let preferred;
+        if (rdkit && conformer) {
+          try { preferred = prepare(rdkit, conformer.sdf, conformer); } catch { /* Try the verified SMILES or SDF. */ }
         }
-        const prepared = resultData ?? prepare(rdkit, record.smiles);
-        graph = drawGraph(prepared, record.name, pick);
-        data = prepared;
-        surface.replaceChildren(graph.svg);
-        controls.hidden = false;
-        message.textContent = data.source ? `${data.source} · 根据三维坐标计算` : "已绘制路易斯结构，空间测量需要三维坐标。";
-        fillOptions();
-        updateSelection();
+        if (!preferred && rdkit && record.smiles && !conformer) {
+          try { preferred = prepare(rdkit, record.smiles); } catch { /* Try the PubChem 2D record. */ }
+        }
+        if (preferred && (!data || (preferred.source && !selection.atoms.length && selection.bond === null))) {
+          showAnalysis(preferred, record.name);
+        }
+        if (data) return;
+        const prepared = conformer ? prepareSdf(conformer.sdf, conformer.source)
+          : prepareSdf(await window.MoleculeSearchDrawing.getPubChem2d(record.cid));
+        showAnalysis(prepared, record.name);
       } catch {
-        showMessage("暂时无法生成此分子的路易斯结构。");
+        if (!data) showMessage("暂时无法生成此分子的路易斯结构。");
       } finally {
         pending = false;
       }
@@ -211,5 +239,5 @@
     return { load, pick };
   }
 
-  window.MoleculeLab = { mount };
+  window.MoleculeLab = { mount, drawGraph };
 })();

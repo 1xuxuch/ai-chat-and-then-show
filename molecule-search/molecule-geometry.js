@@ -169,6 +169,82 @@
     ));
   }
 
+  function analyze(atoms, bonds, source, projected = false) {
+    const neighbors = atoms.map(() => []);
+    for (const bond of bonds) {
+      neighbors[bond.first].push({ index: bond.second, order: bond.order });
+      neighbors[bond.second].push({ index: bond.first, order: bond.order });
+    }
+    return {
+      atoms: atoms.map(({ element, point, position, charge, radical }, index) => {
+        const order = neighbors[index].reduce((sum, bond) => sum + (bond.order === 4 ? 1.5 : bond.order), 0);
+        const pairs = (valenceElectrons[element] - charge - radical - order) / 2;
+        return {
+          element, point, position, charge, radical, label: `${element}${index + 1}`,
+          pairs: Number.isInteger(pairs) && pairs >= 0 && pairs <= 4 ? pairs : null,
+          neighbors: neighbors[index].map((neighbor) => neighbor.index),
+        };
+      }),
+      bonds, source, projected,
+    };
+  }
+
+  // Choose a view that keeps projected atoms apart while preserving the SDF's
+  // original atom indices and coordinates for measurements and 3D picking.
+  function project(positions, bonds) {
+    const vectors = bonds.map(({ first, second }) => unit(sub(positions[second], positions[first]))).filter(Boolean);
+    const first = vectors[0];
+    const nonparallel = first && vectors.find((vector) => Math.abs(dot(first, vector)) < 0.8);
+    const normals = [
+      nonparallel && unit(cross(first, nonparallel)), ...standardAxes,
+      ...[[1, 1, 1], [1, -1, 1], [-1, 1, 1], [1, 1, -1]].map(unit),
+    ].filter(Boolean);
+    const pairs = bonds.map(({ first, second }) => [first, second]);
+    if (positions.length <= 80) {
+      for (let i = 0; i < positions.length; i += 1) {
+        for (let j = i + 1; j < positions.length; j += 1) pairs.push([i, j]);
+      }
+    }
+    let bestPoints;
+    let bestClearance = -1;
+    for (const normal of normals) {
+      const x = perpendicularTo(normal);
+      const y = cross(normal, x);
+      const points = positions.map((position) => [54 * dot(position, x), -54 * dot(position, y)]);
+      const clearance = pairs.reduce((min, [i, j]) => {
+        const [ax, ay] = points[i], [bx, by] = points[j];
+        return Math.min(min, Math.hypot(ax - bx, ay - by));
+      }, Infinity);
+      if (clearance > bestClearance) {
+        bestClearance = clearance;
+        bestPoints = points;
+      }
+    }
+    return bestPoints;
+  }
+
+  function prepareSdf(sdf, conformerSource = null) {
+    const { atoms, bonds } = window.MoleculeCore.parseSdf(sdf);
+    if (!atoms.length) throw new Error("结构中没有可显示的原子。");
+    const validBonds = bonds.filter(({ first, second }) => atoms[first] && atoms[second]);
+    const positions = atoms.map(({ x, y, z }) => [x, y, z]);
+    const points = conformerSource
+      ? project(positions, validBonds)
+      : atoms.map(({ x, y }) => [x * 54, -y * 54]);
+    const data = analyze(
+      atoms.map((atom, index) => ({
+        ...atom, point: points[index], position: conformerSource ? positions[index] : null,
+      })),
+      validBonds.map((bond) => ({ ...bond, aromatic: bond.order === 4 })),
+      conformerSource,
+      Boolean(conformerSource),
+    );
+    // A 2D structure can omit hydrogens. Avoid inferring lone pairs from its
+    // incomplete valences if RDKit could not construct the full graph.
+    if (!conformerSource) data.atoms.forEach((atom) => { atom.pairs = null; });
+    return data;
+  }
+
   function prepare(rdkit, input, conformer = null) {
     const molecule = rdkit.get_mol(input, JSON.stringify({ removeHs: false }));
     if (!molecule) throw new Error("无法解析分子结构。");
@@ -180,35 +256,23 @@
       if (!atoms.length) throw new Error("结构中没有可显示的原子。");
       const encoded = JSON.parse(molecule.get_json()).molecules[0];
       const aromatic = new Set(encoded.extensions?.find(({ name }) => name === "rdkitRepresentation")?.aromaticBonds ?? []);
-      const neighbors = atoms.map(() => []);
-      bonds.forEach((bond, index) => {
-        bond.aromatic = aromatic.has(index);
-        neighbors[bond.first].push({ index: bond.second, order: bond.order });
-        neighbors[bond.second].push({ index: bond.first, order: bond.order });
-      });
       const aligned = spatial?.every((atom, index) => atoms[index]?.element === atom.element);
-      return {
-        atoms: atoms.map(({ element, x, y }, index) => {
+      return analyze(
+        atoms.map(({ element, x, y }, index) => {
           const props = encoded.atoms[index];
-          const charge = props.chg ?? 0;
-          const radical = props.nRad ?? 0;
-          const order = neighbors[index].reduce((sum, bond) => sum + bond.order, 0);
-          const pairs = (valenceElectrons[element] - charge - radical - order) / 2;
           const position = aligned && spatial[index];
           return {
-            element, label: `${element}${index + 1}`, point: [x * 54, -y * 54],
+            element, point: [x * 54, -y * 54], charge: props.chg ?? 0, radical: props.nRad ?? 0,
             position: position ? [position.x, position.y, position.z] : null,
-            charge, radical, pairs: Number.isInteger(pairs) && pairs >= 0 && pairs <= 4 ? pairs : null,
-            neighbors: neighbors[index].map((neighbor) => neighbor.index),
           };
         }),
-        bonds,
-        source: aligned ? conformer.source : null,
-      };
+        bonds.map((bond, index) => ({ ...bond, aromatic: aromatic.has(index) })),
+        aligned ? conformer.source : null,
+      );
     } finally {
       molecule.delete();
     }
   }
 
-  window.MoleculeGeometry = { prepare, measure, selectionReducer, emptySelection, gapAngles, polar, lonePairDirections, lonePairDots };
+  window.MoleculeGeometry = { prepare, prepareSdf, measure, selectionReducer, emptySelection, gapAngles, polar, lonePairDirections, lonePairDots };
 })();

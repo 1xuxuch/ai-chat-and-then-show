@@ -1,6 +1,9 @@
 (function () {
   "use strict";
 
+  const atomCharges = [0, 3, 2, 1, 0, -1, -2, -3];
+  const radicalElectrons = [0, 2, 1, 2];
+
   function parseSdf(text) {
     const lines = String(text).replace(/\r/g, "").split("\n");
     if (lines.length < 4) {
@@ -29,6 +32,7 @@
       const y = Number.parseFloat(line.slice(10, 20));
       const z = Number.parseFloat(line.slice(20, 30));
       const symbol = (line.slice(31, 34).trim() || parts[3] || "C").trim();
+      const chargeCode = Number(line.slice(36, 39));
 
       if (![x, y, z].every(Number.isFinite)) {
         throw new Error(`第 ${index + 1} 个原子的坐标无效。`);
@@ -40,6 +44,8 @@
         x,
         y,
         z,
+        charge: atomCharges[chargeCode] ?? 0,
+        radical: chargeCode === 4 ? 1 : 0,
       });
     }
 
@@ -68,6 +74,18 @@
       }
     }
 
+    for (const line of lines.slice(bondStart + bondCount)) {
+      if (line.startsWith("M  END")) break;
+      const [, property, , ...values] = line.trim().split(/\s+/);
+      if (property !== "CHG" && property !== "RAD") continue;
+      for (let i = 0; i + 1 < values.length; i += 2) {
+        const atom = atoms[Number(values[i]) - 1];
+        const value = Number(values[i + 1]);
+        if (!atom || !Number.isInteger(value)) continue;
+        if (property === "CHG") atom.charge = value;
+        else atom.radical = radicalElectrons[value] ?? 0;
+      }
+    }
     return { atoms, bonds };
   }
 
@@ -104,7 +122,12 @@
         const y = Number.parseFloat(parts[3]);
         const z = Number.parseFloat(parts[4]);
         if ([index, x, y, z].every(Number.isFinite)) {
-          atoms.push({ index, element, x, y, z });
+          const property = (name) => Number(parts.find((part) => part.startsWith(name + "="))?.split("=")[1] ?? 0);
+          atoms.push({
+            index, element, x, y, z,
+            charge: property("CHG"),
+            radical: radicalElectrons[property("RAD")] ?? 0,
+          });
         }
       }
 

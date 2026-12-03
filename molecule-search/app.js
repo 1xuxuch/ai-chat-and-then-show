@@ -86,7 +86,7 @@ function createCandidate(candidate, id) {
     source.textContent = `PubChem CID ${cid} ↗`;
     source.hidden = false;
     note.textContent = "正在加载二维结构…";
-    void drawStructure(structure, smiles, candidate.name, 224, 180);
+    void drawStructure(structure, smiles, candidate.name, 224, 180, cid);
   } else {
     note.textContent = "暂无可核验结构";
     card.querySelector(".unverified").hidden = false;
