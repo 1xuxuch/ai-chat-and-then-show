@@ -5,7 +5,9 @@ import json
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from upstream import read_bytes
 
 
 NIST_ORIGIN = "https://webbook.nist.gov"
@@ -20,8 +22,7 @@ def read_upstream(url):
     if url.startswith(NIST_ORIGIN + "/"):
         headers["Referer"] = NIST_ORIGIN + "/chemistry/"
     request = Request(url, headers=headers)
-    with urlopen(request, timeout=20) as response:
-        body = response.read(MAX_RESPONSE_BYTES + 1)
+    body = read_bytes(request, 20, MAX_RESPONSE_BYTES)
     if len(body) > MAX_RESPONSE_BYTES:
         raise ValueError("Upstream response exceeded the size limit")
     return body

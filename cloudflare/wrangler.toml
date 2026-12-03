@@ -1,0 +1,19 @@
+name = "molecule-explorer-3"
+main = ".build/src/cloudflare_worker.py"
+compatibility_date = "2026-12-03"
+compatibility_flags = ["python_workers"]
+workers_dev = true
+preview_urls = false
+
+[vars]
+MOLECULE_AI_BASE_URL = "https://api.deepseek.com"
+MOLECULE_AI_MODEL = "deepseek-flash"
+
+[assets]
+directory = ".build/public"
+run_worker_first = ["/api/*", "/healthz"]
+
+[[ratelimits]]
+name = "SEARCH_LIMITER"
+namespace_id = "398102773"
+simple = { limit = 8, period = 60 }

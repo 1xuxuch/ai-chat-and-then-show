@@ -6,13 +6,14 @@ from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from molecule_search import MAX_REQUEST_BYTES, SearchError, lookup_pubchem_details, search_molecules
 from structure_sources import MAX_RESPONSE_BYTES, PUBCHEM_ORIGIN, find_nist_3d
+from upstream import read_bytes
 
 
 ROOT = Path(__file__).resolve().parent
@@ -21,8 +22,12 @@ ASSET_ROOT = ROOT / "assets"
 ASSETS = {
     "RDKit_minimal.js", "RDKit_minimal.wasm", "three.min.js", "crystal-core.js",
     "pointer-controls.js", "molecule-core.js", "viewer-2d.js", "viewer-3d.js",
+    "3Dmol-2.5.5.min.js", "LICENSE-3Dmol.txt", "LICENSE-Molecule-Viewer.txt", "LICENSE-Valence.txt",
 }
-SEARCH_ASSETS = {"app.js", "styles.css", "detail.js", "detail.css", "detail-3d.js", "structure-drawing.js"}
+SEARCH_ASSETS = {
+    "app.js", "styles.css", "detail.js", "detail.css", "molecule-view.js", "structure-drawing.js",
+    "molecule-geometry.js", "molecule-lab.js",
+}
 CID_PATTERN = re.compile(r"[1-9][0-9]{0,11}")
 app = Flask(__name__, static_folder=None, template_folder=str(SEARCH_ROOT))
 
@@ -73,8 +78,15 @@ def health():
 @app.post("/api/molecule-search")
 def molecule_search_api():
     request.max_content_length = MAX_REQUEST_BYTES
+    bindings = request.environ.get("workers.env")
+    settings = None
+    if bindings is not None:
+        settings = {
+            name: getattr(bindings, name, None) or ""
+            for name in ("MOLECULE_AI_BASE_URL", "MOLECULE_AI_MODEL", "MOLECULE_AI_API_KEY")
+        }
     try:
-        response = jsonify(search_molecules(request.get_json(silent=True), PUBCHEM_ORIGIN))
+        response = jsonify(search_molecules(request.get_json(silent=True), PUBCHEM_ORIGIN, settings))
     except RequestEntityTooLarge:
         response = jsonify(error="请求内容过长。")
         response.status_code = 413
@@ -108,8 +120,7 @@ def pubchem_sdf(cid):
     url = f"{PUBCHEM_ORIGIN}/rest/pug/compound/cid/{cid}/SDF?record_type={record_type}"
     upstream = Request(url, headers={"Accept": "chemical/x-mdl-sdfile, text/plain"})
     try:
-        with urlopen(upstream, timeout=20) as result:
-            body = result.read(MAX_RESPONSE_BYTES + 1)
+        body = read_bytes(upstream, 20, MAX_RESPONSE_BYTES)
     except HTTPError as error:
         error.close()
         if error.code == 404:

@@ -6,17 +6,21 @@ import json
 import math
 import os
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from upstream import read_bytes
 
 
 MAX_REQUEST_BYTES = 8192
 MAX_QUERY_LENGTH = 600
 MAX_CANDIDATES = 4
 OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 PUBCHEM_NUMERIC_FIELDS = {
     "xlogp": "XLogP",
     "tpsa": "TPSA",
@@ -43,6 +47,9 @@ Each candidate must have name (Chinese name or English if unavailable), lookup_n
 reason (Chinese explanation of the match) and caveat (Chinese limitation, or an
 empty string). Use an empty candidates array and explain in summary when there is
 no suitable candidate or when the search is outside the scope.
+Example JSON for a search for a bent molecule:
+{"summary":"水符合弯曲形分子的条件。","candidates":[{"name":"水","lookup_name":"water",
+"reason":"水的两个 O–H 键形成弯曲结构。","caveat":""}]}
 """.strip()
 
 
@@ -53,8 +60,7 @@ class SearchError(Exception):
 
 
 def read_json(request, timeout):
-    with urlopen(request, timeout=timeout) as response:
-        body = response.read(128 * 1024 + 1)
+    body = read_bytes(request, timeout, 128 * 1024)
     if len(body) > 128 * 1024:
         raise ValueError("Upstream response exceeded the size limit")
     return json.loads(body)
@@ -65,23 +71,30 @@ def clean_text(data, key, limit):
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-def ask_model(query):
-    base_url = os.getenv("MOLECULE_AI_BASE_URL", "").strip().rstrip("/") or OPENAI_BASE_URL
-    api_key = os.getenv("MOLECULE_AI_API_KEY", "").strip()
+def ask_model(query, settings=None):
+    if settings is None:
+        settings = os.environ
+    base_url = settings.get("MOLECULE_AI_BASE_URL", "").strip().rstrip("/") or OPENAI_BASE_URL
+    is_deepseek = base_url in (DEEPSEEK_BASE_URL, f"{DEEPSEEK_BASE_URL}/v1")
+    api_key = settings.get("MOLECULE_AI_API_KEY", "").strip()
     if not api_key and base_url == OPENAI_BASE_URL:
-        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        api_key = settings.get("OPENAI_API_KEY", "").strip()
     if not api_key:
         raise SearchError(503, "分子搜索服务暂未配置模型 API，请联系管理员。")
 
+    default_model = "deepseek-flash" if is_deepseek else "gpt-4.1-mini"
     body = {
-        "model": os.getenv("MOLECULE_AI_MODEL", "").strip() or "gpt-4.1-mini",
+        "model": settings.get("MOLECULE_AI_MODEL", "").strip() or default_model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": query},
         ],
         "response_format": {"type": "json_object"},
-        "max_completion_tokens": 1600,
     }
+    if is_deepseek:
+        body.update(max_tokens=1600, thinking={"type": "disabled"})
+    else:
+        body["max_completion_tokens"] = 1600
     try:
         request = Request(
             f"{base_url}/chat/completions",
@@ -202,7 +215,7 @@ def lookup_pubchem_details(cid, origin):
         raise SearchError(502, "暂时无法从 PubChem 获取分子详情。") from error
 
 
-def search_molecules(body, pubchem_origin):
+def search_molecules(body, pubchem_origin, settings=None):
     query = body.get("query") if isinstance(body, dict) else None
     if not isinstance(query, str) or not query.strip():
         raise SearchError(400, "请输入想找的分子、结构特征或性质。")
@@ -214,19 +227,23 @@ def search_molecules(body, pubchem_origin):
     except UnicodeEncodeError as error:
         raise SearchError(400, "描述中包含无效字符。") from error
 
-    summary, candidates = ask_model(query)
+    summary, candidates = ask_model(query, settings)
     if not candidates:
         return {"summary": summary, "candidates": []}
 
+    names = [row["lookup_name"] for row in candidates]
+    if sys.platform == "emscripten":
+        records = [lookup_pubchem(name, pubchem_origin) for name in names]
+    else:
+        with ThreadPoolExecutor(max_workers=len(candidates)) as executor:
+            records = list(executor.map(lookup_pubchem, names, [pubchem_origin] * len(names)))
+
     results = []
     seen_cids = set()
-    with ThreadPoolExecutor(max_workers=len(candidates)) as executor:
-        lookups = [executor.submit(lookup_pubchem, row["lookup_name"], pubchem_origin) for row in candidates]
-        for candidate, lookup in zip(candidates, lookups):
-            record = lookup.result()
-            if record:
-                if record["cid"] in seen_cids:
-                    continue
-                seen_cids.add(record["cid"])
-            results.append({**candidate, "pubchem": record})
+    for candidate, record in zip(candidates, records):
+        if record:
+            if record["cid"] in seen_cids:
+                continue
+            seen_cids.add(record["cid"])
+        results.append({**candidate, "pubchem": record})
     return {"summary": summary, "candidates": results}

@@ -3,20 +3,18 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="查看候选分子的二维结构、交互式三维构象和 PubChem 属性。">
+    <meta name="description" content="查看候选分子的路易斯结构、交互式三维构象和 PubChem 属性。">
     <title>分子详情 · 分子探索</title>
     <link rel="stylesheet" href="/molecule-search/styles.css">
     <link rel="stylesheet" href="/molecule-search/detail.css">
     <script defer src="/RDKit_minimal.js"></script>
     <script defer src="/molecule-core.js"></script>
-    <script defer src="/viewer-2d.js"></script>
     <script defer src="/molecule-search/structure-drawing.js"></script>
-    <script defer src="/three.min.js"></script>
-    <script defer src="/crystal-core.js"></script>
-    <script defer src="/pointer-controls.js"></script>
-    <script defer src="/viewer-3d.js"></script>
-    <script defer src="/molecule-search/detail-3d.js"></script>
+    <script defer src="/3Dmol-2.5.5.min.js"></script>
     {% if demo %}<script defer src="/molecule-search/demo-data.js"></script>{% endif %}
+    <script defer src="/molecule-search/molecule-view.js"></script>
+    <script defer src="/molecule-search/molecule-geometry.js"></script>
+    <script defer src="/molecule-search/molecule-lab.js"></script>
     <script defer src="/molecule-search/detail.js"></script>
   </head>
   <body>
@@ -24,7 +22,7 @@
       <div class="wrap topbar-inner">
         <a class="brand" href="./">
           <span class="brand-mark" aria-hidden="true">⌬</span>
-          分子探索
+          分子探索 3.0
         </a>
         <a class="viewer-link" href="./">返回分子搜索</a>
       </div>
@@ -52,24 +50,28 @@
             </div>
           </div>
           <div id="detail-panel-2d" role="tabpanel" aria-labelledby="detail-tab-2d" tabindex="0">
-            <div id="molecule-structure" class="structure detail-structure">
-              <span class="structure-note">正在读取分子结构…</span>
-            </div>
+            <div id="lewis-surface" class="lewis-surface">正在生成路易斯结构…</div>
+            <label class="molecule-electrons lewis-display-option">
+              <input type="checkbox" data-lewis-2d-electrons checked>
+              <span>显示路易斯电子对</span>
+            </label>
           </div>
           <div id="detail-panel-3d" role="tabpanel" aria-labelledby="detail-tab-3d" tabindex="0" hidden>
-            <div class="detail-three-stage">
-              <div id="detail-3d-host" class="detail-three-model" hidden></div>
-              <p id="detail-3d-status" class="detail-three-status" role="status"></p>
-            </div>
-            <div id="detail-3d-controls" class="detail-three-toolbar" hidden>
-              <p id="detail-3d-help">拖动旋转，滚轮或按钮缩放</p>
-              <div class="detail-three-actions" role="group" aria-label="三维结构视角">
-                <button type="button" data-action="zoom-in" aria-label="放大">+</button>
-                <button type="button" data-action="zoom-out" aria-label="缩小">−</button>
-                <button type="button" data-action="reset">重置视角</button>
-              </div>
-            </div>
+            {% include "molecule-view.html" %}
           </div>
+          <section class="molecule-lab" id="molecule-lab" aria-labelledby="molecule-lab-title">
+            <h3 id="molecule-lab-title">原子、化学键与测量</h3>
+            <div data-lab-controls hidden>
+              <div class="lab-modes" role="group" aria-label="选择对象">
+                <button type="button" data-lab-mode="atom" aria-pressed="true">原子</button>
+                <button type="button" data-lab-mode="bond" aria-pressed="false">化学键</button>
+                <button type="button" class="lab-clear" data-lab-clear>清除选择</button>
+              </div>
+              <div class="lab-options" data-lab-options role="group" aria-label="原子或化学键列表"></div>
+              <p class="lab-result" data-lab-result role="status"></p>
+            </div>
+            <p class="lab-message" data-lab-message aria-live="polite"></p>
+          </section>
         </section>
 
         <section class="panel detail-properties" aria-labelledby="properties-title">
